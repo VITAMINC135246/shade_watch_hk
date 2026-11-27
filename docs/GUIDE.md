@@ -93,7 +93,6 @@ Keep regions small while you learn: a 2×2 block of Hong Kong cells (1.5 × 1.2 
 **Errors** (exit 2, `invalid input:`):
 
 - swapped corners or a bad name;
-- a Hong Kong region needing the four `14NE15*` tiles within 1 km (their grid is offset);
 - a missing or stale fill view (run step 1.4, or register the city);
 - a name already used with different settings.
 
@@ -199,7 +198,6 @@ caffeinate -dims .venv/bin/python -m shade_watch run config/regions/rotterdam_pr
 | Page says to open through the local server | Start `python3 -m http.server 8765 --bind 127.0.0.1` from the repository root. |
 | Results page lists no runs | Set the output folder to the machine's `output_root`, or use **Find output folders under runs/ and baselines/**. |
 | `sea view missing or built from a different catalogue` | Hong Kong: run step 1.4. Other cities: run `shade_watch.city register <city>`. |
-| `invalid input` naming `14NE15*` | The region needs the four offset tiles; move the rectangle. |
 | Name conflict | Use a new region name; the tools never overwrite a run with different settings. |
 | `output_root` refused | Use a folder directly under `runs/` that the tools created or that does not exist yet. |
 | Run stopped | Rerun the same `run` command; it resumes. |
@@ -213,6 +211,7 @@ caffeinate -dims .venv/bin/python -m shade_watch run config/regions/rotterdam_pr
   - Hong Kong: shade on near-shore water is slightly overstated; enclosed fills (reservoirs, voids) form pits; terrain beyond the DSM edge, including the Shenzhen side, cannot shade Hong Kong targets.
   - Rotterdam: about half of the valid pixels lie below 0 m NAP, so the filled surface can block sunlight from adjacent low ground. Fill-impact measures this dependence but cannot tell false shade from true shade.
 - **Quality 3 and 4 stay 255.**
+- **The four `14NE15*` tiles** (branch `c2-hk-offset-tolerance`, user decision 2026-11-27, not independently accepted). Their origins sit 1.9e-7 pixel off the lattice; the engine admits offsets up to 1e-6 pixel and uses the tiles as supplied. They declare float32-minimum as NoData: the fill rule treats those pixels as observed (surface 0) and does not fill them, while the engine reads them as missing (quality 1, shade 255). Targets whose 1 km search crosses them can become quality 2. Report these pixels separately.
 - **Not modelled:** piers, pontoons, boats and tide.
 - **Solar position:** the NOAA approximation's accuracy is unverified at Rotterdam's latitude.
 - **Observational accuracy is NOT VERIFIED** for Hong Kong and Rotterdam; Rotterdam surface labels are NOT VERIFIED.

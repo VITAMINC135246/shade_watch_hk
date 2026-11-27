@@ -192,3 +192,61 @@ def test_excluded_open_pixels_are_still_filled(catalogue):
     assert surface[0,:2].tolist()==[4,4]
     with rasterio.open(view/'tiles'/source.name) as ds:
         assert np.array_equal(ds.read(1)[0,:2],np.zeros(2,np.float32))
+
+
+def _frames(folder):
+    out={}
+    for path in sorted(Path(folder).rglob('*.tif')):
+        with rasterio.open(path) as ds:
+            out[path.relative_to(folder).as_posix()]=(ds.read(1).tobytes(),tuple(ds.transform)[:6])
+    return out
+
+
+def test_shifted_tile_runs_like_an_aligned_tile(catalogue):
+    """C2 option A: same heights, supplied as 14NE15A 9.4e-8 m off the lattice, same sea-2.2 pixels."""
+    from shade_watch.publish.runner import run_region
+
+    raw,p,machine,put=catalogue
+    b=np.ones((6,8),np.float32); b[2:4,1]=15; b[5,7]=-9999
+    # The shifted tile sits south-west, so its sub-tolerance overlap reaches the east and north neighbours.
+    aligned=put(0,0,b)
+    for ix,iy in ((1,0),(0,1),(1,1)):
+        a=np.ones((6,8),np.float32); a[:,6]=20; a[0,0]=-9999; put(ix,iy,a)
+    region=dict(schema='shade-map-region-1.0',name='aligned',crs='hk1980',lower_left=[800000,820000],
+                upper_right=[800008,820006],dsm_source='sea-2.2',
+                time=dict(mode='instants',instants=['2026-01-07T09:30','2026-01-07T12:30','2026-01-07T15:30']))
+    build(machine,profile=p); run_region(region,machine)
+    aligned.unlink()
+    with rasterio.open(raw/'14NE15A(fixture).tif','w',driver='GTiff',width=8,height=6,count=1,dtype='float32',
+                       nodata=-9999,crs='EPSG:2326',transform=from_origin(800000+9.4e-8,820003+1e-8,.5,.5)) as ds:
+        ds.write(b,1)
+    build(machine,profile=p); run_region(dict(region,name='shifted'),machine)
+    root=v1.ROOT/machine['output_root']
+    first,second=_frames(root/'aligned'),_frames(root/'shifted')
+    assert first and first==second
+    with rasterio.open(root/'aligned/20260107/1230/shade.tif') as ds:
+        assert 1 in set(np.unique(ds.read(1)))
+
+
+def test_shifted_tile_sentinel_pixels_stay_missing(catalogue):
+    """Known limitation of option A: float32-min pixels are observed to the fill rule, missing to the engine."""
+    from shade_watch.publish.runner import run_region
+
+    raw,p,machine,put=catalogue; put(0,0,np.ones((6,8)))
+    sentinel=float(np.finfo(np.float32).min)
+    b=np.ones((6,8),np.float32); b[:,4:]=sentinel
+    with rasterio.open(raw/'14NE15A(fixture).tif','w',driver='GTiff',width=8,height=6,count=1,dtype='float32',
+                       nodata=sentinel,crs='EPSG:2326',transform=from_origin(800004+9.4e-8,820003+9.4e-8,.5,.5)) as ds:
+        ds.write(b,1)
+    build(machine,profile=p)
+    region=dict(schema='shade-map-region-1.0',name='sentinel',crs='hk1980',lower_left=[800000,820000],
+                upper_right=[800008,820003],dsm_source='sea-2.2',time=dict(mode='instants',instants=['2026-01-07T12:30']))
+    run_region(region,machine)
+    folder=v1.ROOT/machine['output_root']/'sentinel/20260107/1230'
+    layers={}
+    for name in ('shade','quality','surface'):
+        with rasterio.open(folder/f'{name}.tif') as ds: layers[name]=ds.read(1)
+    gap=np.zeros((6,16),bool); gap[:,12:]=True
+    assert np.all(layers['surface'][gap]==0)
+    assert np.all(layers['quality'][gap]==1) and np.all(layers['shade'][gap]==255)
+    assert not np.any(layers['quality'][~gap]==1)

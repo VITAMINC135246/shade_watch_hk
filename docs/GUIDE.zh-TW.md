@@ -93,7 +93,6 @@ python3 -m http.server 8765 --bind 127.0.0.1
 **錯誤**（退出碼 2，`invalid input:`）：
 
 - 角點對調或名字不合規；
-- 香港的區域在 1 km 內需要那 4 張 `14NE15*` 瓦片（它們的網格有偏移）；
 - 缺少或過時的填補 view（做第 1 節第 4 步，或登記城市）；
 - 名字用過、但設定不同。
 
@@ -199,7 +198,6 @@ caffeinate -dims .venv/bin/python -m shade_watch run config/regions/rotterdam_pr
 | 網頁說要透過本機伺服器打開 | 在 repo 根目錄執行 `python3 -m http.server 8765 --bind 127.0.0.1`。 |
 | Results 頁列不出運行 | 把輸出資料夾設成機器設定檔的 `output_root`，或按 **Find output folders under runs/ and baselines/**。 |
 | `sea view missing or built from a different catalogue` | 香港：做第 1 節第 4 步。其他城市：執行 `shade_watch.city register <city>`。 |
-| `invalid input` 提到 `14NE15*` | 區域需要那 4 張偏移的瓦片；移動矩形。 |
 | 名字衝突 | 用新的區域名字；工具不會覆蓋設定不同的運行。 |
 | `output_root` 被拒絕 | 用 `runs/` 底下直接的一個資料夾，而且是工具建立的或還不存在的。 |
 | 運行中斷 | 再執行同一個 `run` 指令，會接著跑。 |
@@ -213,6 +211,7 @@ caffeinate -dims .venv/bin/python -m shade_watch run config/regions/rotterdam_pr
   - 香港：近岸水面的遮蔭略為偏多；封閉的填補區（水塘、空洞）會變成坑；DSM 邊界以外的地形（包括深圳一側）不能遮擋香港的目標。
   - 鹿特丹：約一半的有效像素低於 0 m NAP，填補後的表面可能擋住旁邊低地的陽光。fill-impact 能量出這種依賴，但分不出假遮蔭和真遮蔭。
 - **quality 3 和 4 仍是 255。**
+- **那 4 張 `14NE15*` 瓦片**（分支 `c2-hk-offset-tolerance`，使用者 2026-11-27 決定，未經獨立驗收）。它們的原點偏離格網 1.9e-7 像素；引擎接受最多 1e-6 像素的偏移，按原樣使用這 4 張。它們宣告的 NoData 是 float32 最小值：填補規則把這些像素當作實測（surface 0）而不填，引擎卻把它們讀成缺資料（quality 1、shade 255）。1 km 搜尋經過它們的目標可能變成 quality 2。這些像素要分開報告。
 - **沒有模擬：** 碼頭、浮橋、船隻和潮汐。
 - **太陽位置：** NOAA 近似法在鹿特丹緯度的精度未核實。
 - **觀測精度 NOT VERIFIED**（香港和鹿特丹）；鹿特丹的地表類別 NOT VERIFIED。

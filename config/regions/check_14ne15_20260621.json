@@ -1,0 +1,22 @@
+{
+  "schema": "shade-map-region-1.0",
+  "name": "check_14ne15_20260621",
+  "crs": "hk1980",
+  "lower_left": [
+    828500,
+    808400
+  ],
+  "upper_right": [
+    830000,
+    809600
+  ],
+  "time": {
+    "mode": "instants",
+    "instants": [
+      "2026-06-21T09:00",
+      "2026-06-21T15:00"
+    ]
+  },
+  "dsm_source": "sea-2.2",
+  "full_image": "auto"
+}

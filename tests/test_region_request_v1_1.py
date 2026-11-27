@@ -188,10 +188,11 @@ def test_source_view_shift_guard_header_invalidation_and_masks(sparse):
     assert (view/(path.name+'.msk')).is_symlink()
     full = request(sparse)
     assert [r['key'] for r in planned['sidecar']['requests']] == [r['key'] for r in full['sidecar']['requests']]
-    # Known shifted input is rejected even as a halo dependency, never silently omitted.
-    tile(sparse, 4, 0, name='14NE15A(e828n809,e829n809).tif')
-    with pytest.raises(ValueError, match='pending shifted-origin DSM ingestion policy'):
-        request(sparse, auto_source_view=True)
+    # The four 14NE15* tiles are used as supplied (C2 option A), also as halo dependencies.
+    shifted = tile(sparse, 4, 0, name='14NE15A(e828n809,e829n809).tif')
+    planned = request(sparse, auto_source_view=True)
+    view = Path(planned['sidecar']['source_view']['path'])
+    assert (view/shifted.name).is_symlink() and (view/shifted.name).resolve() == shifted.resolve()
 
 
 def test_date_cli_and_batch_name_provenance(sparse, tmp_path, capsys):

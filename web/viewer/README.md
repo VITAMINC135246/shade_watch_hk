@@ -46,7 +46,7 @@ Address form: `#/results?root=<output_root>&run=<name>&frame=<YYYYMMDD>/<HHMM>&l
 
 ## New request page
 
-- **Cell index:** the map shows the native cell lattice from `data/cells.json`. Tan cells have a DSM tile, light cells have none, and red outlines mark the four `14NE15*` tiles that planning rejects within 1 km (D-008).
+- **Cell index:** the map shows the native cell lattice from `data/cells.json`. Tan cells have a DSM tile, light cells have none, and red outlines mark the four `14NE15*` offset tiles, which are used as supplied (branch `c2-hk-offset-tolerance`); their NoData pixels stay uncertain.
 - **Frame estimates:** these mirror `shade_watch/publish/config.py` and `shade_watch/engine/solar.py`: daylight from the −0.833° crossing at 22.3°N, 114.2°E, with clock-aligned samples.
 - **WGS84 conversion:** WGS84 corners are converted with an approximation (within about 1 m of pyproj); planning uses pyproj.
 - **Warnings:** swapped corners, invalid names or times, cells without DSM in raw mode, the northern DSM edge (fill-dependent), enclosed fills (pits), times outside daylight, and dates with more than 512 frames.
@@ -79,7 +79,7 @@ This records engineering checks of the page. It is not an acceptance of any scie
 - **Daylight:** sunrise and sunset agree with `shade_watch/engine/solar.py` within 1 ms on six dates (including 2028-02-29), and the frame counts at 1- and 10-minute intervals are identical.
 - **WGS84 conversion:** six pyproj reference points from `frame.json` are reproduced within 0.85 m.
 - **Request configs:** generated configs (daylight, window with a date range, WGS84 instants) validate against `config/schema/shade_map_region.schema.json`.
-- **Warnings:** the `14NE15*` rejection and the outside-domain error appear where expected.
+- **Warnings:** the `14NE15*` warning and the outside-domain error appear where expected.
 - **Browsers:** the page made no request outside 127.0.0.1. It was checked in Chromium at 1440 px and 390 px wide, with no horizontal overflow.
 - **Not verified here:**
   - Safari and Firefox;

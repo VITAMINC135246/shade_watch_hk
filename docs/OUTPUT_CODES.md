@@ -51,7 +51,7 @@ These codes are unchanged from the accepted F1.0 (`35225fd`).
 | 255 | Outside the sea view's domain. GeoTIFF NoData value; not expected inside published regions. | — |
 
 - Every filled pixel holds h_fill, which is the profile's `h_sea_m` (0.00 m HKPD for `hk_cedd_2020`). The label rule decides only the class (1 and 2 versus 3 and 4), never the height.
-- NoData is defined literally as a non-finite value or −9999. The four `14NE15*` tiles declare float32-minimum as NoData instead. Their pixels are therefore treated as observed (class 0) and are not filled. Regions that need these tiles are rejected (D-008).
+- NoData is defined literally as a non-finite value or −9999. The four `14NE15*` tiles declare float32-minimum as NoData instead. Their pixels are therefore treated as observed (class 0) and are not filled. Until branch `c2-hk-offset-tolerance` (2026-11-27, not independently accepted), regions that needed these tiles were rejected (D-008). Since then the tiles are used as supplied: the engine reads the float32-minimum pixels as missing, so they carry surface 0 with quality 1 and shade 255. Report them separately.
 
 ### Superseded: `SW-SEA-POLICY-2.0` (B2.0 candidate `5744e23`, never accepted)
 

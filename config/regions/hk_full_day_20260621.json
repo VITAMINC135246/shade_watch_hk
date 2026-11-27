@@ -1,0 +1,22 @@
+{
+  "schema": "shade-map-region-1.0",
+  "name": "hk_full_day_20260621",
+  "crs": "hk1980",
+  "lower_left": [
+    800750,
+    801200
+  ],
+  "upper_right": [
+    863750,
+    847400
+  ],
+  "time": {
+    "mode": "daylight",
+    "dates": [
+      "2026-06-21"
+    ],
+    "interval_minutes": 60
+  },
+  "dsm_source": "sea-2.2",
+  "full_image": "auto"
+}

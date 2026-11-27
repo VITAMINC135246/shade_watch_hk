@@ -170,7 +170,9 @@ def _cells(records, bounds, lattice):
     for native in _native_cells(bounds, lattice):
         clipped = [max(bounds[0], native[0]), max(bounds[1], native[1]),
                    min(bounds[2], native[2]), min(bounds[3], native[3])]
-        sources = [Path(q['path']).name for q in records if intersects(native, q['bounds'])]
+        # A source owns a cell only through a real overlap, not a sub-tolerance origin offset (14NE15*).
+        sources = [Path(q['path']).name for q in records
+                   if v1.overlap_exceeds(native, q['bounds'], v1.ALIGNMENT_TOLERANCE_PX * .5)]
         if len(sources) > 1:
             raise InvalidInput('dsm_dir: more than one DSM source owns a native cell')
         label = f'e{native[0]:.1f}n{native[1]:.1f}'.replace('.0', '')

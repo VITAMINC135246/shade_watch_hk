@@ -89,6 +89,7 @@ The tools refuse an output root inside `data/`, `work/`, `baselines/`, `archive/
 - File locks use `fcntl`. Batch state requires a local file system: on macOS a local volume; on Linux ext2/3/4, xfs, btrfs, overlay, tmpfs, exfat or vfat. Network file systems are refused.
 - Exploration switch on branch `c2-explore-nfs-switch` (C2.0 discovery, not accepted): on Linux, `SHADE_WATCH_ALLOW_NFS=1` in the environment lets batch state, cache and output live on NFS (`nfs`, `nfs4`) and prints a warning. Other network file systems stay refused. With the switch on, run at most one V2 job (`shade_watch run` or `fill-impact`) at a time in the repository; `fill build` and `city register` do not use batch state.
 - Source views and the Hong Kong view use symbolic links to raw tiles.
+- Offset tiles (branch `c2-hk-offset-tolerance`, not independently accepted): `engine/v1.py` indexes sources with `ALIGNMENT_TOLERANCE_PX = 1e-6`, which admits the four `14NE15*` tiles (1.9e-7 pixel off the lattice). `engine/spatial.py`, a horizon-cache-key file, is unchanged, so cache keys are unchanged. `region.py` no longer refuses the tiles by name, and planning assigns cell ownership by overlaps larger than the tolerance.
 - Linux support is package C2.0. Native Windows is not supported.
 
 ## 6. Limits

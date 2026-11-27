@@ -1,8 +1,8 @@
 """Build web/viewer/data/cells.json from the current B2.2 sea view manifest.
 
 The web page uses this index to draw the native DSM lattice, to estimate how many
-native cells a request touches, and to warn about the four `14NE15*` tiles that
-planning rejects (decision D-008). It is display and planning help only: the
+native cells a request touches, and to warn about the four `14NE15*` offset tiles
+(decision D-008; used as supplied since C2 option A). It is display and planning help only: the
 `python -m shade_watch plan` command remains authoritative.
 
 Read-only on data. Standard library only. Run from the repository root:

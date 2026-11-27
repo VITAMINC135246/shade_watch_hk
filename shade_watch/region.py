@@ -93,11 +93,8 @@ def source_view(directory, bounds):
     halos = [(r['bounds'][0]-BUFFER_M, r['bounds'][1]-BUFFER_M,
               r['bounds'][2]+BUFFER_M, r['bounds'][3]+BUFFER_M) for r in targets]
     selected = [r for r in headers if any(intersects(r['bounds'], halo) for halo in halos)]
-    shifted = [Path(r['path']).name for r in selected
-               if Path(r['path']).stem.split('(')[0] in {'14NE15A', '14NE15B', '14NE15C', '14NE15D'}]
-    if shifted:
-        raise ValueError("Source view needs shifted-origin tiles " + ', '.join(shifted) +
-                         "; blocked by the pending shifted-origin DSM ingestion policy. Raw data is unchanged.")
+    # The four 14NE15* tiles (origin about 1.9e-7 pixel off the lattice) are used as
+    # supplied: the engine's alignment tolerance admits them (C2 option A). Raw data is unchanged.
     definition = dict(schema='shade-watch-region-source-view-1.0', catalogue=str(Path(directory).resolve()),
                       halo_m=BUFFER_M, sources=selected)
     token = hashlib.sha256(json.dumps(definition, sort_keys=True, allow_nan=False).encode()).hexdigest()

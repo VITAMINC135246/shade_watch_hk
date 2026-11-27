@@ -258,10 +258,37 @@ def test_identity_machine_independent(fixture_map,tmp_path):
     assert prepare(altered,machine).document['run_id']!=first
 
 
-def test_shifted_origin_rejected(fixture_map):
+def _published_rasters(folder):
+    out={}
+    for path in sorted(Path(folder).rglob('*.tif')):
+        with rasterio.open(path) as ds:
+            out[path.relative_to(folder).as_posix()]=(ds.read(1).tobytes(),tuple(ds.transform)[:6],ds.nodata,ds.crs.to_string())
+    return out
+
+
+def test_shifted_origin_accepted_and_pixel_identical(fixture_map,tmp_path):
+    """C2 option A: a 14NE15* tile 9.4e-8 m off the lattice publishes the same pixels as aligned."""
+    from rasterio.transform import Affine
     raw,machine,region=fixture_map
-    old=next(raw.glob('*.tif')); old.rename(raw/'14NE15A(shifted).tif')
-    with pytest.raises(InvalidInput,match='pending shifted-origin DSM ingestion policy'): prepare(region,machine)
+    assert run_region(region,machine)['status']=='complete'
+    moved=tmp_path/'data/raw/shifted'; moved.mkdir(parents=True)
+    for i,src in enumerate(sorted(raw.glob('*.tif'))):
+        with rasterio.open(src) as ds:
+            data,profile,t=ds.read(1),ds.profile,ds.transform
+        name=src.name
+        if i==0:
+            name='14NE15A(e828n809,e829n809).tif'
+            profile['transform']=Affine(t.a,0,t.c+9.4e-8,0,t.e,t.f+9.4e-8)
+        with rasterio.open(moved/name,'w',**profile) as dst:
+            dst.write(data,1)
+    machine2=dict(machine,dsm_dir=str(moved),output_root='runs/shifted',cache_namespace='fixture_shifted')
+    region2=dict(region,name='fixture_shifted')
+    assert run_region(region2,machine2)['status']=='complete'
+    with rasterio.open(moved/'14NE15A(e828n809,e829n809).tif') as ds:
+        assert ds.transform.c!=round(ds.transform.c*2)/2
+    a=_published_rasters(v1.ROOT/machine['output_root']/region['name'])
+    b=_published_rasters(v1.ROOT/machine2['output_root']/region2['name'])
+    assert a and a==b
 
 
 def test_guards_and_foreign_roots(fixture_map,tmp_path):

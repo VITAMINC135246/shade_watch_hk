@@ -35,7 +35,7 @@ export async function renderRequest(root) {
           <span class="small muted mono" id="cursor"></span>
         </div>
         <canvas class="map" id="map" data-mode="draw" tabindex="0" aria-label="Request map"></canvas>
-        <p class="hint">Tan cells have a DSM tile (darker = more land). Light cells have none. Red outlines: the four <span class="mono">14NE15*</span> tiles that planning rejects within 1 km (D-008). Shift-drag or right-drag pans in draw mode.</p>
+        <p class="hint">Tan cells have a DSM tile (darker = more land). Light cells have none. Red outlines: the four <span class="mono">14NE15*</span> offset tiles; their NoData pixels stay uncertain (quality 1). Shift-drag or right-drag pans in draw mode.</p>
       </section>
       <div class="side">
         <section class="panel">
@@ -232,7 +232,7 @@ export async function renderRequest(root) {
     if (!touched.length) errors.push('The rectangle touches no native cell.');
     const near = [rect[0] - 1000, rect[1] - 1000, rect[2] + 1000, rect[3] + 1000];
     const blocked = state.index.list.filter((c) => c.exception && c.b[0] < near[2] && c.b[2] > near[0] && c.b[1] < near[3] && c.b[3] > near[1]);
-    if (blocked.length) errors.push(`Within 1 km of ${blocked.map((c) => c.tile).join(', ')}: plan rejects this region (D-008, offset tiles without an ingestion policy).`);
+    if (blocked.length) warnings.push(`Within 1 km of ${blocked.map((c) => c.tile).join(', ')}: these offset tiles are used as supplied; their NoData pixels stay uncertain (quality 1) and nearby targets can be quality 2. Report them separately.`);
     if (cfg.dsm_source === 'raw' && supplied < touched.length) warnings.push(`${touched.length - supplied} cells have no DSM tile; in raw mode they are 255 / quality 1. sea-2.2 fills them at 0 m.`);
     if (cfg.dsm_source === 'raw' && supplied) warnings.push('Raw mode: missing data inside 1 km make pixels uncertain (quality 2). sea-2.2 removes quality 1 and 2.');
     if (cfg.dsm_source === 'sea-2.2') {

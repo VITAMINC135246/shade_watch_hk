@@ -18,7 +18,7 @@ from PIL import Image, ImageDraw
 from pyproj import Transformer
 import rasterio
 from rasterio.enums import Resampling
-from rasterio.transform import from_origin
+from rasterio.transform import Affine, from_origin
 from rasterio.windows import Window
 
 from .pipeline import (EXTERNAL_PIDS, fingerprint, include_auxiliary_source_identities,
@@ -37,6 +37,12 @@ MAX_OUTPUT_PIXELS = 20_000_000
 MAX_TILE_PIXELS = 2_000_000
 ARTIFACT_BUDGET = 10 * 1024**3
 DIRECTION_METHODS = {"nearest5": 5., "nearest2_5": 2.5, "direct": None}
+# Source tile origins must share one lattice within this many pixels. 1e-6 pixel
+# (0.5 micrometre at 0.5 m) admits the four CEDD 14NE15* tiles, whose origins sit
+# about 9.4e-8 m east and 1e-8 m north of the lattice (1.9e-7 and 2e-8 pixel; D-008,
+# C2 option A). spatial.py is a frozen horizon-cache-key file, so the tolerant index
+# lives here. Reads still place each source window by one exact integer translation.
+ALIGNMENT_TOLERANCE_PX = 1e-6
 QUALITY = {"0": "valid", "1": "missing target DSM", "2": "incomplete 1 km sunward support",
            "3": "distant-obstruction sensitivity", "4": "nonpositive apparent solar-centre elevation"}
 
@@ -127,15 +133,44 @@ def direction_for(azimuth, method):
     return float(azimuth % 360) if step is None else (math.floor((azimuth % 360 + step / 2) / step) * step) % 360
 
 
+def overlap_exceeds(a, b, tolerance_m):
+    """True when two footprints overlap by more than tolerance_m in both axes."""
+    return (min(a[2], b[2]) - max(a[0], b[0]) > tolerance_m
+            and min(a[3], b[3]) - max(a[1], b[1]) > tolerance_m)
+
+
+def tolerant_inventory(paths):
+    """spatial.inventory with ALIGNMENT_TOLERANCE_PX for origins and footprint contacts.
+
+    Each file is still read and checked by spatial.inventory; only the cross-tile
+    lattice and overlap checks are repeated here with the tolerance.
+    """
+    records = [record for path in sorted(map(Path, paths)) for record in inventory([path])]
+    if not records:
+        raise ValueError('No DSM GeoTIFF files found')
+    first = records[0]
+    a = Affine(*first['transform'])
+    for i, rec in enumerate(records):
+        b = Affine(*rec['transform'])
+        if (rec['crs'] != first['crs'] or b.a != a.a
+                or not math.isclose((b.c-a.c)/a.a, round((b.c-a.c)/a.a), abs_tol=ALIGNMENT_TOLERANCE_PX)
+                or not math.isclose((b.f-a.f)/a.e, round((b.f-a.f)/a.e), abs_tol=ALIGNMENT_TOLERANCE_PX)):
+            raise ValueError(f'Incompatible CRS, resolution, or grid alignment: {rec["path"]}')
+        for prev in records[:i]:
+            if overlap_exceeds(rec['bounds'], prev['bounds'], ALIGNMENT_TOLERANCE_PX * a.a):
+                raise ValueError(f'Ambiguous overlapping source grids: {rec["path"]} and {prev["path"]}')
+    return records
+
+
 def index_sources(directory, crs=DEFAULT_CRS):
-    records = include_auxiliary_source_identities(inventory(Path(directory).glob("*.tif")))
+    records = include_auxiliary_source_identities(tolerant_inventory(Path(directory).glob("*.tif")))
     for record in records:
         if record["crs"] != crs or record["transform"][0] != .5:
             raise ValueError(f"V1 requires native 0.5 m {crs} DSM")
         if record["width"] * record["height"] > MAX_TILE_PIXELS:
             raise ValueError("Native tile exceeds V1 bounded memory profile")
         for address in (record["transform"][2] / .5, -record["transform"][5] / .5):
-            if not math.isclose(address, round(address), abs_tol=1e-7):
+            if not math.isclose(address, round(address), abs_tol=ALIGNMENT_TOLERANCE_PX):
                 raise ValueError("Source grid is not on the canonical projected-origin lattice")
     return records
 
