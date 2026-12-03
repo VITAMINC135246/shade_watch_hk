@@ -3,11 +3,15 @@ from __future__ import annotations
 
 import importlib.metadata
 from contextlib import nullcontext
+import math
 import platform
 from pathlib import Path
+import queue
 import shutil
+import sqlite3
 import subprocess
 import sys
+import threading
 import time
 
 from shade_watch.engine import v1, v2
@@ -16,8 +20,12 @@ from .common import (CODE_ROOT, CONTRACT, ENGINE_FILES, FORMAT, atomic_json, dig
                      read_json, seal, verify_files, verify_seal)
 from .config import InvalidInput, check_document, validate_output_root
 from .planning import ROOT_MARKER, ownership, prepare_request, resolve_request
-from .publication import publish_frame, verify_frame, write_summaries
+from .publication import make_pool, publish_frame, publish_frame_staged, verify_frame, write_summaries
 from .sources import provider
+
+# Staged runs: the engine may compute at most this many stages beyond the first stage
+# that still has unpublished frames, which bounds unpublished engine intermediates.
+STAGE_LEAD = 2
 
 
 def progress(message):
@@ -254,6 +262,8 @@ def _run_region(request,started,*,lock_held):
             _save(prepared.folder,manifest)
         _recover_partials(prepared.folder, manifest)
         sidecar=read_json(sidecar_path)
+        if staged(prepared.machine):
+            return _run_staged(prepared,manifest,sidecar,sidecar_path,started)
         mosaics=_engine(prepared,manifest)
         records=[]
         reused=0
@@ -291,6 +301,232 @@ def _run_region(request,started,*,lock_held):
         return dict(schema='shade-map-result-1.0',run_id=manifest['run_id'],name=region['name'],status='complete',
                     published_frames=len(records),reused_frames=reused,
                     computed_batches=sum(e['action']!='verify' for e in manifest['engine_events']),verified_only=False)
+
+
+def staged(machine):
+    """True when the machine config opts into staged publication (default: the F1.0 order)."""
+    return (machine.get('stage_grouping', 'all') != 'all' or machine.get('publish_workers', 1) > 1
+            or machine.get('discard_published_intermediates', False))
+
+
+def _saved_plans(prepared, manifest, sidecar):
+    path = prepared.work/'batch_plans.json'
+    if not path.exists():
+        raise RuntimeError('Missing durable batch definitions')
+    plans = [v2.BatchPlan(**p) for p in read_json(path)]
+    if [p.id for p in plans] != manifest['batch_ids'] or [b['id'] for b in sidecar['batches']] != manifest['batch_ids']:
+        raise RuntimeError('Saved batch definitions differ from manifest')
+    return plans
+
+
+def _run_batch(batch, state):
+    """One V2 batch with the same submit, verify and resume rules as _engine."""
+    previous = None
+    if (state/'state.sqlite').exists():
+        # Query without submitting: a completed batch must never be resubmitted.
+        db = sqlite3.connect('file:'+str(state/'state.sqlite')+'?mode=ro', uri=True)
+        try:
+            previous = db.execute('SELECT state FROM batches WHERE id=?', (batch.id,)).fetchone()
+        finally:
+            db.close()
+    if previous is None:
+        v2.submit_batch(batch, state_dir=state)
+        progress('Computing V2 batch '+batch.id[:12])
+        return 'submit_run', v2.run_batch(batch.id, state_dir=state)
+    result = v2.status_batch(batch.id, state_dir=state)
+    if result['state'] != 'SUCCEEDED':
+        progress('Resuming V2 batch '+batch.id[:12])
+        return 'resume', v2.resume_batch(batch.id, state_dir=state)
+    return 'verify', result
+
+
+class _Engine(threading.Thread):
+    """Runs the needed batches in order; never touches the run manifest."""
+
+    def __init__(self, plans, order, stage_of, state):
+        super().__init__(name='shade-map-engine', daemon=True)
+        self.plans, self.order, self.stage_of, self.state = plans, order, stage_of, state
+        self.messages = queue.Queue()
+        self.stop = threading.Event()
+        self.condition = threading.Condition()
+        self.open_stage = 0
+        self.current = None
+
+    def allow(self, stage):
+        with self.condition:
+            self.open_stage = stage
+            self.condition.notify_all()
+
+    def halt(self):
+        self.stop.set()
+        with self.condition:
+            self.condition.notify_all()
+
+    def run(self):
+        try:
+            for index in self.order:
+                with self.condition:
+                    while not self.stop.is_set() and self.stage_of[index] > self.open_stage + STAGE_LEAD:
+                        self.condition.wait(1)
+                if self.stop.is_set():
+                    break
+                batch = self.plans[index]
+                self.current = batch.id
+                started_at, started = time.time(), time.perf_counter()
+                action, result = _run_batch(batch, self.state)
+                self.current = None
+                event = dict(batch_id=batch.id, action=action, state=result['state'],
+                             attempts=len(result['attempts']), tasks=result['tasks'], metrics=result['metrics'],
+                             stage=self.stage_of[index], started_at=started_at, finished_at=time.time())
+                self.messages.put(('batch', index, event, time.perf_counter()-started, result))
+                if result['state'] != 'SUCCEEDED':
+                    break
+        except BaseException as exc:
+            self.messages.put(('error', exc))
+        finally:
+            self.messages.put(('end',))
+
+
+def _discard(prepared, plan):
+    """Delete one batch's engine outputs after every frame that needs it is published."""
+    root = prepared.work.resolve()
+    removed = 0
+    for value in plan.definition['requests'].values():
+        path = Path(value['output_directory'])
+        if path.is_symlink() or not path.resolve().is_relative_to(root) or path.resolve() == root:
+            raise RuntimeError('Refusing to discard engine output outside this run work folder')
+        if path.exists():
+            removed += _size(path)
+            shutil.rmtree(path)
+    return dict(action='discarded_intermediates', batch_id=plan.id, bytes=removed, at=time.time())
+
+
+def _run_staged(prepared, manifest, sidecar, sidecar_path, started):
+    """Publish each frame as soon as its batches finish, while later batches compute.
+
+    Same engine batches, same publication and checks as the F1.0 order; only the order
+    and overlap differ. The engine runs in a thread (its workers are processes); the
+    manifest is written only here.
+    """
+    machine = prepared.machine
+    state = prepared.work/'state'
+    plans = _saved_plans(prepared, manifest, sidecar)
+    need, stage_of = {}, {}
+    for q in sidecar['requests']:
+        stage_of[q['batch']] = min(stage_of.get(q['batch'], q['time_group']), q['time_group'])
+        for utc in q['utc_times']:
+            need.setdefault(utc, set()).add(q['batch'])
+    frame_stage = {utc: g for g, group in enumerate(sidecar['time_groups']) for utc in group['utc_times']}
+    frames = manifest['frames']
+    pending = [f for f in frames if f['status'] != 'published']
+    order, users = [], {}
+    for frame in pending:
+        for index in sorted(need[frame['utc_time']]):
+            if index not in users:
+                order.append(index)
+            users[index] = users.get(index, 0) + 1
+    mosaics = {i: state/(p.id+'.logical_mosaic.json') for i, p in enumerate(plans)}
+    discard = machine.get('discard_published_intermediates', False)
+    workers = machine.get('publish_workers', 1)
+    engine = _Engine(plans, order, stage_of, state)
+    engine.allow(frame_stage[pending[0]['utc_time']] if pending else math.inf)
+    done, finished = set(), False
+    records, reused = [], 0
+    pool = make_pool(prepared, sidecar_path, workers) if workers > 1 and pending else None
+
+    def receive():
+        message = engine.messages.get(timeout=1)
+        if message[0] == 'error':
+            raise message[1]
+        if message[0] == 'end':
+            return True
+        _, index, event, seconds, result = message
+        manifest['engine_events'].append(event)
+        manifest['timings']['engine_seconds'] += seconds
+        _save(prepared.folder, manifest)
+        if result['state'] != 'SUCCEEDED':
+            raise RuntimeError(f"V2 batch {event['batch_id']} is {result['state']}: {result['failures']}")
+        done.add(index)
+        return False
+
+    try:
+        engine.start()
+        for position, frame in enumerate(frames):
+            expected = {k: frame[k] for k in ('local_time','utc_time','date','time')}
+            if frame['status'] == 'published':
+                record = verify_frame(prepared.folder/frame['date']/frame['time'], expected)
+                reused += 1
+                partial = prepared.folder/frame['date']/(frame['time']+'.partial')
+                if partial.exists():
+                    if partial.is_symlink(): raise RuntimeError('Partial publication cannot be a symlink')
+                    shutil.rmtree(partial)
+                records.append(record)
+                continue
+            required = need[frame['utc_time']]
+            while not required <= done:
+                if finished:
+                    raise RuntimeError('Engine stopped before computing the batches this frame needs')
+                try:
+                    finished = receive()
+                except queue.Empty:
+                    continue
+            publish_started = time.perf_counter()
+            progress('Publishing '+frame['date']+'/'+frame['time'])
+            record, written = publish_frame_staged(prepared, expected, sidecar, {i: mosaics[i] for i in required},
+                                                   pool=pool, workers=workers)
+            reused += int(not written)
+            frame['status'] = 'published'
+            prefix = frame['date']+'/'+frame['time']+'/'
+            frame['files'] = {prefix+k:v for k,v in record['files'].items()}
+            frame['files'][prefix+'frame.json'] = digest(prepared.folder/prefix/'frame.json')
+            manifest['files'].update(frame['files'])
+            seconds = time.perf_counter()-publish_started
+            manifest['timings']['publication_seconds'] += seconds
+            manifest['publication_events'].append(dict(date=frame['date'], time=frame['time'],
+                                                       action='published' if written else 'recovered',
+                                                       stage=frame_stage[frame['utc_time']],
+                                                       seconds=seconds, at=time.time()))
+            _save(prepared.folder, manifest)
+            records.append(record)
+            for index in sorted(required):
+                users[index] -= 1
+                if discard and users[index] == 0:
+                    manifest['publication_events'].append(_discard(prepared, plans[index]))
+                    _save(prepared.folder, manifest)
+            later = [f for f in frames[position+1:] if f['status'] != 'published']
+            engine.allow(frame_stage[later[0]['utc_time']] if later else math.inf)
+        while not finished:
+            try:
+                finished = receive()
+            except queue.Empty:
+                continue
+        engine.join()
+    except BaseException:
+        engine.halt()
+        current = engine.current
+        if engine.is_alive() and current is not None:
+            try:
+                v2.cancel_batch(current, state_dir=state)
+            except Exception:
+                pass
+        engine.join(timeout=120)
+        raise
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
+    write_summaries(prepared.folder, records)
+    manifest['files'].update({name:digest(prepared.folder/name) for name in ('summary.json','summary.csv')})
+    manifest['timings']['invocations'].append(dict(
+        wall_seconds=time.perf_counter()-started, reused_frames=reused,
+        pipeline=dict(stage_grouping=machine.get('stage_grouping', 'all'), publish_workers=workers,
+                      discard_published_intermediates=discard, stage_lead=STAGE_LEAD)))
+    manifest['status'] = 'complete'
+    _save(prepared.folder, manifest)
+    verify_run(prepared.folder, manifest)
+    return dict(schema='shade-map-result-1.0', run_id=manifest['run_id'], name=prepared.region['name'],
+                status='complete', published_frames=len(records), reused_frames=reused,
+                computed_batches=sum(e['action'] != 'verify' for e in manifest['engine_events'] if 'action' in e),
+                verified_only=False)
 
 
 def _size(path):

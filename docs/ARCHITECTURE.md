@@ -65,6 +65,8 @@ Results are identified by content, not by location. Moving the repository does n
 | Ingest ID | Sheet hashes, city profile, the four files of `city/`, library versions | One of those changes |
 | Run ID | Region, frames, source identity, engine file hashes, policies, publication format, city | Any of these changes; pixels need not change |
 
+The staged-publication keys of the machine config (`stage_grouping`, `publish_workers`, `discard_published_intermediates`) change only the order of work, so they are not part of the run ID.
+
 Cache namespaces: `view_<view_id12>` for `sea-2.2` runs, `<cache_namespace>_<city_id>` for raw runs (default `raw_hong_kong`, `raw_rotterdam`), `fill_impact_<id12>` for counterfactuals.
 
 The view pointer `data/derived/views/current-<profile>.json` records sizes and modification times of the catalogue files. A copied or touched catalogue therefore needs the view to be rebuilt, which reproduces the same tile contents.
@@ -90,6 +92,7 @@ The tools refuse an output root inside `data/`, `work/`, `baselines/`, `archive/
 - Exploration switch on branch `c2-explore-nfs-switch` (C2.0 discovery, not accepted): on Linux, `SHADE_WATCH_ALLOW_NFS=1` in the environment lets batch state, cache and output live on NFS (`nfs`, `nfs4`) and prints a warning. Other network file systems stay refused. With the switch on, run at most one V2 job (`shade_watch run` or `fill-impact`) at a time in the repository; `fill build` and `city register` do not use batch state.
 - Source views and the Hong Kong view use symbolic links to raw tiles.
 - Offset tiles (branch `c2-hk-offset-tolerance`, not independently accepted): `engine/v1.py` indexes sources with `ALIGNMENT_TOLERANCE_PX = 1e-6`, which admits the four `14NE15*` tiles (1.9e-7 pixel off the lattice). `engine/spatial.py`, a horizon-cache-key file, is unchanged, so cache keys are unchanged. `region.py` no longer refuses the tiles by name, and planning assigns cell ownership by overlaps larger than the tolerance.
+- Staged publication (branch `c2-staged-publication`, not independently accepted): opt-in machine keys `stage_grouping`, `publish_workers` and `discard_published_intermediates` (defaults keep the F1.0 order). `publish/planning.py` plans one adapter request per stage, so each stage has its own V2 batches. `publish/runner.py` runs the batches in a background thread and publishes each frame as soon as its batches finish; the engine runs at most `STAGE_LEAD` = 2 stages ahead of the first stage with unpublished frames, and only the main thread writes the run manifest. `publish/publication.py` writes and reads back a frame's cells in a process pool, and each cell reads only the logical mosaics it needs. Engine files and `region.py` are unchanged; the run ID does not depend on these keys.
 - Linux support is package C2.0. Native Windows is not supported.
 
 ## 6. Limits

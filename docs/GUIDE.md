@@ -123,6 +123,25 @@ shade_map([820250, 807200], [821750, 808400], "2026-06-21", name="cc_test", crs=
   .venv/bin/python -m shade_watch prune config/regions/<name>.json --yes  # delete this run's work folder
   ```
 
+### Staged publication (opt-in; branch `c2-staged-publication`, not independently accepted)
+
+By default a run computes every engine batch first and publishes frames afterwards, so no frame folder appears until the whole engine stage ends. Three optional machine-config keys change the order, not the results:
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `stage_grouping` | `"all"` | `"direction"`: split the frames into stages. A stage starts at each frame whose sun direction (nearest 5°) has not occurred earlier in the run, and at each new date. An integer `k`: stages of `k` frames. `"all"`: one stage (the F1.0 order). |
+| `publish_workers` | `1` | Processes that write and read back a frame's cells in parallel. |
+| `discard_published_intermediates` | `false` | After every frame that needs a batch is published and verified, delete that batch's engine outputs under `work/runs/`. The horizon cache is kept. |
+
+With any of these set, `run` publishes each frame as soon as the batches it needs have finished, while the engine computes later stages in the background. The engine runs at most two stages ahead of the first stage that still has unpublished frames.
+
+- **Results:** the same Shade, Quality and Surface pixels and the same `frame.json`, `summary.json` and `summary.csv` as the F1.0 order (tested on synthetic data; a regression on real data is a separate check). The run ID does not depend on these keys.
+- **Cost:** a stage that needs a new direction reads each tile's DSM again, and every batch has a fixed start-up cost. Overlapping publication with computation can offset this. Measure before relying on it.
+- **Resources:** engine `workers` plus `publish_workers` should not exceed the CPU cores. Publication processes are outside the engine's memory budget check.
+- **Several dates:** with `"direction"`, later dates reuse the first date's directions, so each later date is one stage. Use an integer `stage_grouping` to publish later dates more often.
+- **Unfinished runs:** a resumed run keeps the stages it was planned with (its saved batches). To change the keys, use a new name.
+- `plan` lists the stages under `stages`.
+
 ## 6. Measure fill dependence (`sea-2.2` runs)
 
 ```sh

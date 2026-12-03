@@ -3,15 +3,17 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 import json
 import math
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pyproj
 from pyproj.exceptions import ProjError
 
 from shade_watch.engine import v1, v2
+from shade_watch.engine.solar import position
 from shade_watch.engine.spatial import intersects
 from shade_watch import region as adapter
 from .common import (CODE_ROOT, ENGINE_FILES, FORMAT, digest, identity, read_json,
@@ -19,6 +21,54 @@ from .common import (CODE_ROOT, ENGINE_FILES, FORMAT, digest, identity, read_jso
 from .config import (ROOT_MARKER, InvalidInput, check_document, city_clock, expanded_time,
                      machine_config, normalize_instants, region_config, validate_output_root)
 from .sources import SourceProvider, provider
+
+# Staged publication groups frames by the engine's default direction rule. Grouping
+# only schedules work; every frame is classified by the unchanged engine.
+STAGE_DIRECTION_METHOD = 'nearest5'
+
+
+def stage_instants(temporal, city):
+    """Explicit local instants for a staged plan, expanded exactly as the engine expands daylight."""
+    if 'instants' in temporal:
+        return list(temporal['instants'])
+    zone = ZoneInfo(city['timezone'])
+    reference = tuple(city['daylight_reference'])
+    samples = []
+    for day in temporal['dates']:
+        sunrise, sunset = v1.daylight_bounds(date.fromisoformat(str(day)), *reference, zone)
+        samples.extend(v1.daylight_samples(sunrise, sunset, temporal['interval_minutes']))
+    return [sample.isoformat() for sample in samples]
+
+
+def stage_groups(instants, grouping, city):
+    """Split ordered instants into publication stages.
+
+    'direction': a stage starts at each frame whose sun direction (nearest 5 degrees at
+    the city's daylight reference) has not occurred earlier in the run, and at each new
+    local date; frames whose direction already occurred join the current stage, so they
+    need no new horizon work. An integer gives fixed-size stages. No stage exceeds the
+    engine's frame limit.
+    """
+    if grouping == 'all' or not instants:
+        return None
+    latitude, longitude = city['daylight_reference']
+    groups, seen, day = [], set(), None
+    for text in instants:
+        moment = datetime.fromisoformat(text)
+        if isinstance(grouping, int):
+            start = not groups or len(groups[-1]) >= grouping
+        else:
+            direction = v1.direction_for(position(moment, latitude, longitude).azimuth_deg,
+                                         STAGE_DIRECTION_METHOD)
+            start = not groups or direction not in seen or moment.date() != day
+            seen.add(direction)
+        if start or len(groups[-1]) >= v1.MAX_FRAMES:
+            groups.append([])
+        groups[-1].append(text)
+        day = moment.date()
+    return groups
+
+
 def _project(region, profile):
     corners = region['lower_left'], region['upper_right']
     if region['crs'] != 'wgs84':
@@ -206,14 +256,17 @@ def _fill_context(records, bounds, lattice, raw_directory):
     return dict(no_dsm_cells_within_1km=dependencies - len(supplied))
 
 
-def _adapter_plans(request, source, catalogue, temporal, provisional):
+def _adapter_plans(request, source, catalogue, temporal, provisional, stages=None):
     region, machine = request.region, request.machine
     options = dict(request.adapter_options(), dsm_dir=catalogue, auto_source_view=True,
                    cache_dir=v1.ROOT/'data/cache/horizon'/source.cache_namespace(machine),
                    memory_budget_mb=min(machine['memory_budget_mb'], 8192))
     groups = [temporal]
     empty = 'instants' in temporal and not temporal['instants']
-    if empty:
+    if stages and not empty:
+        # One adapter plan per publication stage: each stage gets its own engine batches.
+        groups = [dict(instants=group, interval_minutes=temporal['interval_minutes']) for group in stages]
+    elif empty:
         # Geometry-only probe; discarded before producing any execution requests.
         time = region['time']
         day = (time['instants'][0][:10] if time['mode'] == 'instants' else time['dates'][0])
@@ -226,6 +279,11 @@ def _adapter_plans(request, source, catalogue, temporal, provisional):
         out = provisional / (f'group_{index:04d}' if len(groups) > 1 else '') / 'engine'
         plans.append(adapter.plan_region(request.projected['lower_left'], request.projected['upper_right'],
                                          output_dir=out, **group, **options))
+    if stages and not empty:
+        # Requests of every stage are located through the first plan's partition.
+        first = [p['resolved_bounds'] for p in plans[0]['sidecar']['partition']]
+        if any([p['resolved_bounds'] for p in plan['sidecar']['partition']] != first for plan in plans[1:]):
+            raise ValueError('stage_grouping: stages partition the region differently; use stage_grouping "all"')
     result = deepcopy(plans[0])
     sc = result['sidecar']
     sc.update(original_corners=[region['lower_left'], region['upper_right']], crs=region['crs'],
@@ -281,8 +339,12 @@ def prepare_request(request):
     temporal, dropped = expanded_time(region['time'], clock=clock,
                                       daylight_reference=request.city['daylight_reference'])
     provisional = v1.ROOT/'work/runs'/(region['name']+'-plan')
+    grouping = machine.get('stage_grouping', 'all')
+    stages = None
+    if grouping != 'all' and not ('instants' in temporal and not temporal['instants']):
+        stages = stage_groups(stage_instants(temporal, request.city), grouping, request.city)
     try:
-        adapted = _adapter_plans(request, source, catalogue, temporal, provisional)
+        adapted = _adapter_plans(request, source, catalogue, temporal, provisional, stages)
         records = v1.index_sources(adapted['sidecar']['source_directory'], request.city['crs'])
     except ValueError as exc:
         raise InvalidInput(str(exc)) from exc
@@ -372,6 +434,13 @@ def prepare_request(request):
                     city=request.city, fill_context=fill_context,
                     missing_direction_jobs=sum(len(t['missing_directions']) for t in horizons),
                     estimates=estimate, full_images=full, warnings=warnings, existing_run=status)
+    if stages:
+        # Execution schedule only; the run identity above does not depend on it.
+        document['stages'] = dict(grouping=grouping, groups=[
+            dict(frames=len(group['utc_times']),
+                 batches=len({q['batch'] for q in sc['requests'] if q['time_group'] == g}),
+                 first_utc_time=group['utc_times'][0])
+            for g, group in enumerate(sc['time_groups'])])
     if request.projection is not None:
         document['projection'] = request.projection
     check_document(document, 'plan')
